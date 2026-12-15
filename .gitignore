@@ -1,5 +1,7 @@
 # Secrets
 .zbx_token
+.discord_webhook
+.grafana_*
 .env
 *.key
 *.pem

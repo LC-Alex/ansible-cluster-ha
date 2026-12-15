@@ -1,0 +1,25 @@
+---
+# L'URL du webhook vient de /etc/grafana/lab.env, jamais du dépôt.
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: Discord
+    receivers:
+      - uid: discord
+        type: discord
+        disableResolveMessage: false
+        settings:
+          url: $DISCORD_WEBHOOK
+          title: '{{ if eq .Status "firing" }}🔴 PANNE{{ else }}✅ RÉSOLU{{ end }} : {{ .CommonLabels.alertname }}'
+          message: |
+            {{ range .Alerts }}- {{ if eq .Status "resolved" }}(terminé) {{ end }}{{ .Annotations.summary }}
+            {{ end }}
+policies:
+  - orgId: 1
+    receiver: Discord
+    group_by:
+      - grafana_folder
+      - alertname
+    group_wait: 15s
+    group_interval: 1m
+    repeat_interval: 4h

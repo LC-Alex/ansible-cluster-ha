@@ -1,0 +1,18 @@
+---
+apiVersion: 1
+datasources:
+  - name: Zabbix
+    uid: zabbix
+    type: alexanderzobnin-zabbix-datasource
+    access: proxy
+    url: http://localhost/zabbix/api_jsonrpc.php
+    isDefault: true
+    editable: false
+    jsonData:
+      authType: token
+      trends: true
+      trendsFrom: 7d
+      trendsRange: 4d
+    secureJsonData:
+      # Remplacé au démarrage par la valeur de /etc/grafana/lab.env
+      apiToken: $ZBX_TOKEN

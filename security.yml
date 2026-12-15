@@ -3,8 +3,8 @@
 # Lancement : ansible-playbook security.yml -K
 # Ordre important : on autorise SSH AVANT d'activer le pare-feu.
 
-- name: Durcissement commun (tous les serveurs du cluster)
-  hosts: cluster
+- name: Durcissement commun (cluster et supervision)
+  hosts: cluster:monitoring
   become: true
   vars:
     lan: 192.168.56.0/24
@@ -37,6 +37,11 @@
       when: inventory_hostname in groups['loadbalancers']
       community.general.ufw: { rule: allow, port: "{{ item }}", proto: tcp }
       loop: ["80", "443"]
+
+    - name: "UFW : Zabbix (80, 10051) et Grafana (3000) depuis le lab"
+      when: inventory_hostname in groups['monitoring']
+      community.general.ufw: { rule: allow, port: "{{ item }}", proto: tcp, src: "{{ lan }}" }
+      loop: ["80", "10051", "3000"]
 
     - name: "UFW : trafic du cluster Pacemaker/Corosync entre LB"
       when: inventory_hostname in groups['loadbalancers']

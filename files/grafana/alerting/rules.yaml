@@ -1,0 +1,363 @@
+---
+# A = donnée Zabbix, B = réduction à une valeur, C = seuil.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: cluster-web
+    folder: Cluster web
+    interval: 30s
+    rules:
+      - uid: vip-down
+        title: Site indisponible (VIP)
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: La VIP 192.168.56.210 ne répond plus en HTTPS
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: cluster-web
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: /^Failed step of scenario/
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+      - uid: web-down
+        title: Serveur web en panne
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: Nginx ne répond plus sur {{ $labels.host }}
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: /^web-/
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: /^Failed step of scenario/
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+      - uid: agent-down
+        title: Machine injoignable
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: L'agent Zabbix de {{ $labels.host }} ne répond plus
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: /^(web|lb)-|^Zabbix server$/
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: Zabbix agent availability
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 1
+      - uid: cpu-high
+        title: CPU saturé
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: CPU au-dessus de 90 % sur {{ $labels.host }}
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: /^(web|lb)-|^Zabbix server$/
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: CPU utilization
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: mean
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 90
+      - uid: mem-high
+        title: Mémoire saturée
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: Mémoire au-dessus de 90 % sur {{ $labels.host }}
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: /^(web|lb)-|^Zabbix server$/
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: Memory utilization
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: mean
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 90
+      - uid: disk-full
+        title: Disque presque plein
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: Disque / au-dessus de 85 % sur {{ $labels.host }}
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: zabbix
+            model:
+              refId: A
+              datasource:
+                type: alexanderzobnin-zabbix-datasource
+                uid: zabbix
+              schema: 12
+              queryType: '0'
+              resultFormat: time_series
+              group:
+                filter: /.*/
+              host:
+                filter: /^(web|lb)-|^Zabbix server$/
+              application:
+                filter: ''
+              itemTag:
+                filter: ''
+              item:
+                filter: '/^FS \[\/\]: Space: Used, in %$/'
+              functions: []
+              options:
+                showDisabledItems: false
+                skipEmptyValues: false
+                disableDataAlignment: false
+                useZabbixValueMapping: false
+                useTrends: default
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 85
