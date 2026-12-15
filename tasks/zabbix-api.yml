@@ -1,0 +1,24 @@
+---
+# Appelle une méthode de l'API Zabbix et affiche l'erreur éventuelle
+# sans jamais afficher le jeton. Entrées : api_method, api_params.
+- name: "API Zabbix : {{ api_method }}"
+  ansible.builtin.uri:
+    url: "{{ zbx_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ zbx_token }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: "{{ api_method }}"
+      params: "{{ api_params }}"
+  register: api
+  changed_when: api_method is not search('[.]get$')
+  no_log: true
+
+- name: Vérifier la réponse de l'API
+  ansible.builtin.assert:
+    that: api.json.error is not defined
+    fail_msg: "{{ api_method }} : {{ api.json.error | default('') }}"
+    quiet: true

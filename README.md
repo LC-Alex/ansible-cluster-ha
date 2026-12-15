@@ -21,6 +21,7 @@ Pacemaker/Corosync (VIP 192.168.56.210), supervisés par Zabbix 7.0.
 | `security.yml` | UFW, fail2ban, SSH par clé uniquement, certificat TLS de la VIP |
 | `zabbix-server.yml` / `zabbix-agents.yml` | Serveur et agents Zabbix |
 | `zabbix-hosts.yml` | Hôtes, scénarios web et triggers via l'API Zabbix (idempotent) |
+| `grafana.yml` | Grafana en HTTPS, tableau de bord et alertes Discord sur les données Zabbix |
 | `add-server.yml` | Intégration complète d'un nouveau serveur |
 | `update.yml` | Mises à jour une machine à la fois |
 
@@ -37,11 +38,14 @@ Une branche par modification, une Pull Request, et la CI doit être verte avant 
 ## Limites connues (lab)
 - STONITH désactivé : en production, le fencing est obligatoire contre le split-brain.
 - Certificat autosigné : le navigateur affiche un avertissement.
-- `security.yml` ne couvre pas encore `monitoring-1`.
+- L'interface Zabbix est encore en HTTP (réseau host-only).
 
 ## Ajouter un serveur
 1. Ajouter la ligne dans `inventory.ini`
 2. `ssh-copy-id -i ~/.ssh/id_ed25519.pub alex@<ip>`
 3. `ansible-playbook add-server.yml -K`
 
-Le jeton API Zabbix est lu dans `~/.zbx_token` (hors dépôt).
+## Secrets
+Aucun secret dans le dépôt. Ils sont lus sur le poste d'administration (`chmod 600`) :
+`~/.zbx_token`, `~/.discord_webhook`, `~/.grafana_zbx_token` et `~/.grafana_admin` (les deux derniers sont générés).
+Grafana lit Zabbix avec un compte dédié en **lecture seule**.

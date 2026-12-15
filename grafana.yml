@@ -1,0 +1,280 @@
+---
+# Installe Grafana sur monitoring-1 et le branche sur Zabbix :
+# source de données, tableau de bord et alertes Discord, tout en fichiers.
+# Lancement : ansible-playbook grafana.yml -K
+#
+# Secrets sur le poste d'administration, jamais dans le dépôt (chmod 600) :
+#   ~/.zbx_token          jeton API Zabbix administrateur (déjà créé)
+#   ~/.discord_webhook    URL du webhook Discord (à créer)
+#   ~/.grafana_zbx_token  jeton Zabbix en lecture seule (généré ici)
+#   ~/.grafana_admin      mot de passe admin de Grafana (généré ici)
+
+- name: Préparer les secrets et l'accès Zabbix en lecture seule
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    home: "{{ lookup('ansible.builtin.env', 'HOME') }}"
+    zbx_url: http://192.168.56.204/zabbix/api_jsonrpc.php
+    zbx_token: "{{ lookup('ansible.builtin.file', home + '/.zbx_token') | trim }}"
+    zbx_user: grafana
+    zbx_group: Grafana lecture seule
+  tasks:
+    - name: Le webhook Discord existe-t-il ?
+      ansible.builtin.stat:
+        path: "{{ home }}/.discord_webhook"
+      register: webhook
+
+    - name: Contrôler le fichier du webhook
+      ansible.builtin.assert:
+        that:
+          - webhook.stat.exists
+          - webhook.stat.mode | default('') == '0600'
+          - lookup('ansible.builtin.file', home + '/.discord_webhook') is match('https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/')
+        fail_msg: "Mets l'URL du webhook Discord dans ~/.discord_webhook, puis chmod 600 ~/.discord_webhook"
+        quiet: true
+
+    - name: Le jeton en lecture seule existe-t-il déjà ?
+      ansible.builtin.stat:
+        path: "{{ home }}/.grafana_zbx_token"
+      register: ro_token
+
+    - name: Créer l'utilisateur Zabbix en lecture seule et son jeton
+      when: not ro_token.stat.exists
+      block:
+        - name: Lister les groupes d'hôtes
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: hostgroup.get
+            api_params: { output: [groupid] }
+
+        - name: Préparer les droits (2 = lecture)
+          ansible.builtin.set_fact:
+            ro_rights: "{{ api.json.result | map(attribute='groupid') | map('community.general.dict_kv', 'id') | map('combine', {'permission': 2}) | list }}"
+
+        - name: Chercher le groupe d'utilisateurs
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: usergroup.get
+            api_params: { output: [usrgrpid], filter: { name: "{{ zbx_group }}" } }
+
+        - name: Créer le groupe d'utilisateurs
+          when: api.json.result | length == 0
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: usergroup.create
+            api_params: { name: "{{ zbx_group }}", hostgroup_rights: "{{ ro_rights }}" }
+
+        - name: Retenir l'ID du groupe
+          ansible.builtin.set_fact:
+            ro_group: "{{ api.json.result.usrgrpids[0] if api.json.result is mapping else api.json.result[0].usrgrpid }}"
+
+        - name: Chercher l'utilisateur
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: user.get
+            api_params: { output: [userid], filter: { username: "{{ zbx_user }}" } }
+
+        # roleid 1 = "User role". Le mot de passe aléatoire n'est pas conservé :
+        # ce compte ne sert qu'à travers son jeton.
+        - name: Créer l'utilisateur
+          when: api.json.result | length == 0
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: user.create
+            api_params:
+              username: "{{ zbx_user }}"
+              passwd: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=ascii_letters,digits') }}"
+              roleid: "1"
+              usrgrps: [{ usrgrpid: "{{ ro_group }}" }]
+
+        - name: Retenir l'ID de l'utilisateur
+          ansible.builtin.set_fact:
+            ro_user: "{{ api.json.result.userids[0] if api.json.result is mapping else api.json.result[0].userid }}"
+
+        - name: Chercher le jeton
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: token.get
+            api_params: { output: [tokenid], userids: ["{{ ro_user }}"], filter: { name: grafana } }
+
+        - name: Créer le jeton
+          when: api.json.result | length == 0
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: token.create
+            api_params: { name: grafana, userid: "{{ ro_user }}" }
+
+        - name: Générer la valeur du jeton
+          ansible.builtin.include_tasks: tasks/zabbix-api.yml
+          vars:
+            api_method: token.generate
+            api_params: ["{{ api.json.result.tokenids[0] if api.json.result is mapping else api.json.result[0].tokenid }}"]
+
+        - name: Enregistrer le jeton en lecture seule
+          ansible.builtin.copy:
+            dest: "{{ home }}/.grafana_zbx_token"
+            content: "{{ api.json.result[0].token }}\n"
+            mode: "0600"
+          no_log: true
+
+- name: Installer et configurer Grafana
+  hosts: monitoring
+  become: true
+  vars:
+    home: "{{ lookup('ansible.builtin.env', 'HOME') }}"
+    grafana_version: 13.4.0
+    zabbix_plugin_version: 6.13.0
+    plugins_dir: /var/lib/grafana/plugins
+    ssl_dir: /etc/grafana/ssl
+  tasks:
+    - name: Outils nécessaires
+      ansible.builtin.apt:
+        name: [ca-certificates, openssl]
+        state: present
+        update_cache: true
+
+    - name: Clé de signature du dépôt Grafana
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg-full.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Dépôt officiel Grafana
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main"
+        filename: grafana
+        state: present
+
+    - name: Installer Grafana OSS
+      ansible.builtin.apt:
+        name: "grafana={{ grafana_version }}*"
+        state: present
+        update_cache: true
+
+    - name: Installer le plugin Zabbix
+      ansible.builtin.command:
+        cmd: >-
+          /usr/share/grafana/bin/grafana cli --homepath /usr/share/grafana
+          --pluginsDir {{ plugins_dir }}
+          plugins install alexanderzobnin-zabbix-app {{ zabbix_plugin_version }}
+        creates: "{{ plugins_dir }}/alexanderzobnin-zabbix-app"
+      notify: Redémarrer Grafana
+
+    - name: Dossier du certificat
+      ansible.builtin.file:
+        path: "{{ ssl_dir }}"
+        state: directory
+        owner: root
+        group: grafana
+        mode: "0750"
+
+    - name: Certificat autosigné de Grafana
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -nodes -newkey rsa:2048 -days 825
+          -keyout {{ ssl_dir }}/grafana.key -out {{ ssl_dir }}/grafana.crt
+          -subj "/CN={{ ansible_host }}" -addext "subjectAltName=IP:{{ ansible_host }}"
+        creates: "{{ ssl_dir }}/grafana.crt"
+      notify: Redémarrer Grafana
+
+    - name: Droits du certificat et de la clé
+      ansible.builtin.file:
+        path: "{{ ssl_dir }}/{{ item }}"
+        owner: root
+        group: grafana
+        mode: "0640"
+      loop: [grafana.crt, grafana.key]
+
+    # Tous les secrets dans un seul fichier lisible par root uniquement.
+    # systemd le lit avant de lancer Grafana.
+    - name: Configuration et secrets
+      ansible.builtin.copy:
+        dest: /etc/grafana/lab.env
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          GF_SERVER_PROTOCOL=https
+          GF_SERVER_CERT_FILE={{ ssl_dir }}/grafana.crt
+          GF_SERVER_CERT_KEY={{ ssl_dir }}/grafana.key
+          GF_SERVER_DOMAIN={{ ansible_host }}
+          GF_SERVER_ROOT_URL=https://{{ ansible_host }}:3000/
+          GF_SECURITY_COOKIE_SECURE=true
+          GF_SECURITY_ADMIN_PASSWORD={{ lookup('ansible.builtin.password', home + '/.grafana_admin length=24 chars=ascii_letters,digits') }}
+          GF_USERS_ALLOW_SIGN_UP=false
+          GF_ANALYTICS_REPORTING_ENABLED=false
+          ZBX_TOKEN={{ lookup('ansible.builtin.file', home + '/.grafana_zbx_token') | trim }}
+          DISCORD_WEBHOOK={{ lookup('ansible.builtin.file', home + '/.discord_webhook') | trim }}
+      no_log: true
+      diff: false
+      notify: Redémarrer Grafana
+
+    - name: Dossier du complément systemd
+      ansible.builtin.file:
+        path: /etc/systemd/system/grafana-server.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Charger le fichier de secrets au démarrage
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/grafana-server.service.d/lab.conf
+        mode: "0644"
+        content: |
+          [Service]
+          EnvironmentFile=/etc/grafana/lab.env
+      notify: Redémarrer Grafana
+
+    - name: Source de données, plugin, tableau de bord et alertes
+      ansible.builtin.copy:
+        src: "files/grafana/{{ item }}/"
+        dest: "/etc/grafana/provisioning/{{ item }}/"
+        owner: root
+        group: grafana
+        mode: "0640"
+      loop: [datasources, plugins, dashboards, alerting]
+      notify: Redémarrer Grafana
+
+    - name: Grafana démarré et activé
+      ansible.builtin.systemd_service:
+        name: grafana-server
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Appliquer la configuration maintenant
+      ansible.builtin.meta: flush_handlers
+
+    - name: Attendre que Grafana réponde en HTTPS
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:3000/api/health"
+        ca_path: "{{ ssl_dir }}/grafana.crt"
+      register: health
+      until: health.status == 200
+      retries: 30
+      delay: 3
+
+    - name: Tester la connexion de Grafana à Zabbix
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:3000/api/datasources/uid/zabbix/health"
+        ca_path: "{{ ssl_dir }}/grafana.crt"
+        url_username: admin
+        url_password: "{{ lookup('ansible.builtin.file', home + '/.grafana_admin') | trim }}"
+        force_basic_auth: true
+        status_code: [200, 400, 401, 404, 500]
+      register: ds
+      no_log: true
+
+    - name: Résultat de la connexion à Zabbix
+      ansible.builtin.assert:
+        that: ds.status == 200
+        fail_msg: "Grafana tourne mais ne lit pas Zabbix : HTTP {{ ds.status }} {{ (ds.json | default({})).message | default('') }}"
+        success_msg: "{{ ds.json.message | default('OK') }}"
+
+  handlers:
+    - name: Redémarrer Grafana
+      ansible.builtin.systemd_service:
+        name: grafana-server
+        state: restarted
+        daemon_reload: true
