@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 592" role="img" aria-labelledby="titre desc">
+<title id="titre">Bascule du trafic de lb-1 vers lb-2</title>
+<desc id="desc">Le visiteur joint l'adresse virtuelle 192.168.56.210. lb-1 est hors service, lb-2 prend le relais et répartit le trafic entre web-1, web-2 et web-3. monitoring-1 et outils-1 complètent l'infrastructure.</desc>
+<style>.s{font-family:"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif}.m{font-family:Consolas,"SF Mono",Menlo,"DejaVu Sans Mono",monospace}</style>
+<rect width="1200" height="592" rx="16" fill="#161817"/>
+<path d="M176 272H232" fill="none" stroke="#5cc98b" stroke-width="4" stroke-linecap="round" />
+<path d="M456 272C488 272 488 160 520 160" fill="none" stroke="#e0796b" stroke-width="3" stroke-linecap="round" stroke-dasharray="3 10"/>
+<path d="M456 272H520" fill="none" stroke="#5cc98b" stroke-width="4" stroke-linecap="round" />
+<path d="M784 272C824 272 824 160 864 160" fill="none" stroke="#5cc98b" stroke-width="4" stroke-linecap="round" />
+<path d="M784 272C824 272 824 272 864 272" fill="none" stroke="#5cc98b" stroke-width="4" stroke-linecap="round" />
+<path d="M784 272C824 272 824 384 864 384" fill="none" stroke="#5cc98b" stroke-width="4" stroke-linecap="round" />
+<text x="232" y="88" fill="#9aa29e" font-size="22" class="s" text-anchor="start" font-weight="400">Adresse virtuelle</text>
+<text x="520" y="88" fill="#9aa29e" font-size="22" class="s" text-anchor="start" font-weight="400">Load balancers</text>
+<text x="864" y="88" fill="#9aa29e" font-size="22" class="s" text-anchor="start" font-weight="400">Serveurs web</text>
+<text x="48" y="280" fill="#eceeed" font-size="26" class="s" text-anchor="start" font-weight="400">Visiteur</text>
+<rect x="232" y="232" width="224" height="80" rx="12" fill="#1f2221" stroke="#5cc98b" stroke-width="2" />
+<text x="344" y="280" fill="#eceeed" font-size="22" class="m" text-anchor="middle" font-weight="400">192.168.56.210</text>
+<rect x="520" y="120" width="264" height="80" rx="12" fill="#161817" stroke="#e0796b" stroke-width="2" stroke-dasharray="3 8" stroke-linecap="round"/>
+<text x="544" y="168" fill="#9aa29e" font-size="24" class="m" text-anchor="start" font-weight="400">lb-1</text>
+<text x="760" y="168" fill="#e0796b" font-size="22" class="s" text-anchor="end" font-weight="400">hors service</text>
+<rect x="520" y="232" width="264" height="80" rx="12" fill="#1f2221" stroke="#5cc98b" stroke-width="2" />
+<text x="544" y="280" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">lb-2</text>
+<text x="760" y="280" fill="#5cc98b" font-size="22" class="s" text-anchor="end" font-weight="400">actif</text>
+<rect x="520" y="344" width="264" height="80" rx="12" fill="#1f2221" stroke="#343937" stroke-width="2" />
+<text x="544" y="392" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">lb-3</text>
+<text x="760" y="392" fill="#9aa29e" font-size="22" class="s" text-anchor="end" font-weight="400">en attente</text>
+<rect x="864" y="120" width="288" height="80" rx="12" fill="#1f2221" stroke="#343937" stroke-width="2" />
+<text x="888" y="168" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">web-1</text>
+<text x="1128" y="168" fill="#9aa29e" font-size="22" class="s" text-anchor="end" font-weight="400">répond</text>
+<rect x="864" y="232" width="288" height="80" rx="12" fill="#1f2221" stroke="#343937" stroke-width="2" />
+<text x="888" y="280" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">web-2</text>
+<text x="1128" y="280" fill="#9aa29e" font-size="22" class="s" text-anchor="end" font-weight="400">répond</text>
+<rect x="864" y="344" width="288" height="80" rx="12" fill="#1f2221" stroke="#343937" stroke-width="2" />
+<text x="888" y="392" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">web-3</text>
+<text x="1128" y="392" fill="#9aa29e" font-size="22" class="s" text-anchor="end" font-weight="400">répond</text>
+<path d="M48 472H1152" fill="none" stroke="#343937" stroke-width="2" stroke-linecap="round" />
+<text x="48" y="520" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">monitoring-1</text>
+<text x="48" y="552" fill="#9aa29e" font-size="22" class="s" text-anchor="start" font-weight="400">métriques, logs, alertes Discord</text>
+<text x="520" y="520" fill="#eceeed" font-size="24" class="m" text-anchor="start" font-weight="400">outils-1</text>
+<text x="520" y="552" fill="#9aa29e" font-size="22" class="s" text-anchor="start" font-weight="400">playbooks et connexion unique</text>
+</svg>
