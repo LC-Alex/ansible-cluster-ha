@@ -10,7 +10,7 @@ contactPoints:
         disableResolveMessage: false
         settings:
           url: $DISCORD_WEBHOOK
-          title: '{{ if eq .Status "firing" }}🔴 PANNE{{ else }}✅ RÉSOLU{{ end }} : {{ .CommonLabels.alertname }}'
+          title: '{{ if eq .Status "firing" }}🔴 ALERTE{{ else }}✅ RÉSOLU{{ end }} : {{ .CommonLabels.alertname }}'
           message: |
             {{ range .Alerts }}- {{ if eq .Status "resolved" }}(terminé) {{ end }}{{ .Annotations.summary }}
             {{ end }}

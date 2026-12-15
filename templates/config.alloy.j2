@@ -1,0 +1,75 @@
+// Généré par Ansible : ne pas modifier à la main.
+logging {
+  level = "warn"
+}
+
+// Destination : Loki en HTTPS, avec vérification du certificat.
+loki.write "monitoring" {
+  endpoint {
+    url = "https://{{ hostvars[loki_host].ansible_host }}:3100/loki/api/v1/push"
+    tls_config {
+      ca_file = "/etc/alloy/loki.crt"
+    }
+  }
+}
+
+// 1. Journal systemd : SSH, sudo, UFW (noyau), Pacemaker, services...
+loki.relabel "journal" {
+  forward_to = []
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  // session-12.scope, session-13.scope... : un seul label, sinon Loki
+  // créerait un flux par connexion.
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "(session-|user@|user-|run-).*"
+    target_label  = "unit"
+    replacement   = "session"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "system" {
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = { job = "system", host = "{{ inventory_hostname }}" }
+  forward_to    = [loki.write.monitoring.receiver]
+}
+
+// 2. Fichiers : fail2ban et Nginx (ou Apache sur monitoring-1).
+local.file_match "files" {
+  path_targets = [
+    { __path__ = "/var/log/fail2ban.log", job = "fail2ban", host = "{{ inventory_hostname }}" },
+{% if inventory_hostname in groups['cluster'] %}
+    { __path__ = "/var/log/nginx/access.log", job = "nginx", type = "access", host = "{{ inventory_hostname }}" },
+    { __path__ = "/var/log/nginx/error.log", job = "nginx", type = "error", host = "{{ inventory_hostname }}" },
+{% else %}
+    { __path__ = "/var/log/apache2/access.log", job = "apache", type = "access", host = "{{ inventory_hostname }}" },
+    { __path__ = "/var/log/apache2/error.log", job = "apache", type = "error", host = "{{ inventory_hostname }}" },
+{% endif %}
+  ]
+}
+
+loki.source.file "files" {
+  targets    = local.file_match.files.targets
+  forward_to = [loki.process.web.receiver]
+}
+
+// Le code HTTP (200, 404, 502...) devient un label pour filtrer vite.
+loki.process "web" {
+  stage.match {
+    selector = "{type=\"access\"}"
+    stage.regex {
+      expression = "\" (?P<status>\\d{3}) "
+    }
+    stage.labels {
+      values = { status = "" }
+    }
+  }
+  forward_to = [loki.write.monitoring.receiver]
+}
