@@ -1,0 +1,37 @@
+#!/bin/bash
+# Généré par Ansible : sauvegarde de {{ inventory_hostname }}.
+set -euo pipefail
+umask 077
+set -a; . /etc/restic/env; set +a
+SFTP=(-o "sftp.args=-i /etc/restic/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/restic/known_hosts -o StrictHostKeyChecking=yes")
+export HOME=/root
+
+# Crée le dépôt chiffré la première fois.
+restic "${SFTP[@]}" cat config >/dev/null 2>&1 || restic "${SFTP[@]}" init
+
+D=$(mktemp -d /var/tmp/sauvegarde.XXXXXX)
+trap 'rm -rf -- "${D:?}"' EXIT
+
+{% if inventory_hostname in groups['monitoring'] %}
+# Copie cohérente des bases, sans arrêter les services.
+mariadb-dump --single-transaction --quick --routines --triggers zabbix > "$D/zabbix.sql"
+if [ -f /var/lib/grafana/grafana.db ]; then
+  python3 - "$D/grafana.db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect("file:/var/lib/grafana/grafana.db?mode=ro", uri=True)
+dst = sqlite3.connect(sys.argv[1])
+src.backup(dst)
+PY
+fi
+{% else %}
+cibadmin --query > "$D/cluster-pacemaker.xml"
+{% endif %}
+mkdir -p /var/lib/sauvegarde
+# Toujours le même chemin, pour que Restic ne renvoie que les différences.
+for f in "$D"/*; do mv -f "$f" "/var/lib/sauvegarde/"; done
+
+restic "${SFTP[@]}" backup --quiet --tag auto /etc /var/lib/sauvegarde
+# Garde 7 jours et 4 semaines, supprime le reste.
+restic "${SFTP[@]}" forget --quiet --tag auto --keep-daily 7 --keep-weekly 4 --prune
+restic "${SFTP[@]}" check --quiet
+echo "Sauvegarde de {{ inventory_hostname }} terminée."

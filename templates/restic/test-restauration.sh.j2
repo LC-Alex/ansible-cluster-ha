@@ -1,0 +1,33 @@
+#!/bin/bash
+# Généré par Ansible : prouve que la dernière sauvegarde est restaurable.
+# Ne touche pas aux données en service.
+set -euo pipefail
+umask 077
+set -a; . /etc/restic/env; set +a
+SFTP=(-o "sftp.args=-i /etc/restic/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=/etc/restic/known_hosts -o StrictHostKeyChecking=yes")
+export HOME=/root
+D=$(mktemp -d /var/tmp/restauration.XXXXXX)
+{% if inventory_hostname in groups['monitoring'] %}
+trap 'mariadb -e "DROP DATABASE IF EXISTS test_restauration"; rm -rf -- "${D:?}"' EXIT
+{% else %}
+trap 'rm -rf -- "${D:?}"' EXIT
+{% endif %}
+
+restic "${SFTP[@]}" restore latest --quiet --target "$D"
+{% if inventory_hostname in groups['monitoring'] %}
+mariadb -e "DROP DATABASE IF EXISTS test_restauration; CREATE DATABASE test_restauration CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+mariadb test_restauration < "$D/var/lib/sauvegarde/zabbix.sql"
+A=$(mariadb -N -e "SELECT COUNT(*) FROM zabbix.hosts WHERE status IN (0,1)")
+B=$(mariadb -N -e "SELECT COUNT(*) FROM test_restauration.hosts WHERE status IN (0,1)")
+echo "Zabbix : $B hôtes restaurés, $A en service"
+[ "$A" = "$B" ]
+if [ -f "$D/var/lib/sauvegarde/grafana.db" ]; then
+  python3 -c 'import sqlite3,sys; print("Grafana : intégrité", sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone()[0])' "$D/var/lib/sauvegarde/grafana.db"
+fi
+{% else %}
+cmp "$D/etc/nginx/ssl/vip.key" /etc/nginx/ssl/vip.key
+cmp "$D/etc/corosync/corosync.conf" /etc/corosync/corosync.conf
+grep -q 'vip-web' "$D/var/lib/sauvegarde/cluster-pacemaker.xml"
+echo "Certificat, Corosync et Pacemaker : restaurés et identiques"
+{% endif %}
+echo "RESTAURATION OK"

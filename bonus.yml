@@ -1,0 +1,15 @@
+---
+# Ajoute tous les bonus en une seule commande :
+#   ansible-playbook bonus.yml -K
+# CrowdSec (bannissement partagé), Restic (sauvegardes testées), Lynis (audit).
+- name: CrowdSec
+  import_playbook: crowdsec.yml
+
+- name: Sauvegardes Restic
+  import_playbook: backup.yml
+
+- name: Logs et alertes des nouveaux outils
+  import_playbook: logs.yml
+
+- name: Audit Lynis
+  import_playbook: lynis.yml

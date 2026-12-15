@@ -1,0 +1,12 @@
+# Généré par Ansible : ne pas modifier à la main.
+name: lab/whitelist
+description: "Administrateur, serveurs du lab et VIP"
+whitelist:
+  reason: "infrastructure du lab"
+  ip:
+    - "127.0.0.1"
+    - "{{ admin_ip }}"
+    - "{{ vip }}"
+{% for h in groups['cluster'] + groups['monitoring'] %}
+    - "{{ hostvars[h].ansible_host }}"
+{% endfor %}
