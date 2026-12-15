@@ -1,0 +1,26 @@
+---
+# Audit de sécurité : lecture seule, ne modifie rien.
+# Lancement : ansible-playbook lynis.yml -K
+- name: Auditer les machines avec Lynis
+  hosts: cluster:monitoring
+  become: true
+  tasks:
+    - name: Installer Lynis
+      ansible.builtin.apt:
+        name: lynis
+        state: present
+        update_cache: true
+
+    - name: Lancer l'audit (1 à 3 minutes)
+      ansible.builtin.command: lynis audit system --cronjob --quiet
+      changed_when: false
+      failed_when: false
+
+    - name: Lire le score
+      ansible.builtin.command: grep -m1 -oP '^hardening_index=\K\d+' /var/log/lynis-report.dat
+      register: score
+      changed_when: false
+
+    - name: Score de sécurité (sur 100)
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} : {{ score.stdout }}/100"

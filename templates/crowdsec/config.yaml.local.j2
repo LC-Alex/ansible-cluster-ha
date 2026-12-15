@@ -1,0 +1,24 @@
+# Généré par Ansible : ne pas modifier à la main.
+common:
+  # Vers le journal systemd : Alloy l'envoie ensuite à Loki.
+  log_media: stdout
+crowdsec_service:
+  acquisition_path: /etc/crowdsec/acquis-lab.yaml
+  acquisition_dir: /etc/crowdsec/acquis-lab.d
+api:
+  server:
+{% if inventory_hostname == lapi %}
+    enable: true
+    listen_uri: 0.0.0.0:8080
+    tls:
+      cert_file: /etc/crowdsec/tls/api.crt
+      key_file: /etc/crowdsec/tls/api.key
+    # Lab isolé : on n'envoie rien à CrowdSec et on ne télécharge pas ses listes.
+    online_client:
+      sharing: false
+      pull:
+        community: false
+        blocklists: false
+{% else %}
+    enable: false
+{% endif %}

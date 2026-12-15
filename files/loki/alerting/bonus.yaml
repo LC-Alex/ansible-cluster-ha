@@ -1,0 +1,79 @@
+---
+# Alertes CrowdSec et sauvegardes.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: bonus
+    folder: Cluster web
+    interval: 1m
+    rules:
+      - uid: crowdsec-ban
+        title: IP bannie par CrowdSec
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.ip }} a attaqué {{ $labels.machine }} : banni de tout le cluster'
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: loki
+            model:
+              refId: A
+              datasource:
+                type: loki
+                uid: loki
+              queryType: instant
+              expr: |-
+                sum by (machine, ip) (count_over_time({job="system",unit="crowdsec.service"} |= "ban on Ip"
+                  | regexp `\((?P<machine>[^/]+)/.* by ip (?P<ip>[0-9a-fA-F.:]+)` [5m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+      - uid: backup-failed
+        title: Sauvegarde en échec
+        condition: C
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: La sauvegarde de {{ $labels.host }} a échoué
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: loki
+            model:
+              refId: A
+              datasource:
+                type: loki
+                uid: loki
+              queryType: instant
+              expr: 'sum by (host) (count_over_time({job="system"} |= "sauvegarde.service: Failed with result" [10m]))'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0

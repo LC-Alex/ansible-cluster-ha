@@ -1,0 +1,289 @@
+---
+# CrowdSec : une attaque vue par UNE machine est bloquée sur TOUTES.
+#   - chaque machine analyse ses logs (SSH, Nginx)
+#   - monitoring-1 centralise les décisions (API locale, en TLS)
+#   - chaque machine applique les bannissements dans son pare-feu
+# Lancement : ansible-playbook crowdsec.yml -K
+- name: Installer CrowdSec
+  hosts: cluster:monitoring
+  become: true
+  tasks:
+    - name: Outils nécessaires
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, gnupg]
+        state: present
+        update_cache: true
+
+    - name: Clé du dépôt CrowdSec
+      ansible.builtin.get_url:
+        url: https://packagecloud.io/crowdsec/crowdsec/gpgkey
+        dest: /etc/apt/keyrings/crowdsec.asc
+        mode: "0644"
+
+    - name: Dépôt officiel CrowdSec
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/crowdsec.asc] https://packagecloud.io/crowdsec/crowdsec/any any main"
+        filename: crowdsec
+        state: present
+
+    # Ubuntu fournit une très vieille version (1.4) : on impose le dépôt officiel.
+    - name: Priorité au dépôt officiel
+      ansible.builtin.copy:
+        dest: /etc/apt/preferences.d/crowdsec
+        mode: "0644"
+        content: |
+          Package: *
+          Pin: release o=packagecloud.io/crowdsec/crowdsec,a=any,n=any,c=main
+          Pin-Priority: 1001
+
+    - name: Installer le moteur CrowdSec
+      ansible.builtin.apt:
+        name: crowdsec
+        state: present
+        update_cache: true
+
+- name: Configurer l'API centrale sur monitoring-1
+  hosts: monitoring
+  become: true
+  vars:
+    secrets: "{{ lookup('ansible.builtin.env', 'HOME') }}/.crowdsec"
+    tls_dir: /etc/crowdsec/tls
+    everyone: "{{ groups['cluster'] + groups['monitoring'] }}"
+  tasks:
+    - name: Dossier TLS
+      ansible.builtin.file:
+        path: "{{ tls_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Certificat autosigné de l'API
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -nodes -newkey rsa:2048 -days 825
+          -keyout {{ tls_dir }}/api.key -out {{ tls_dir }}/api.crt
+          -subj "/CN=crowdsec" -addext "subjectAltName=IP:{{ ansible_host }}"
+        creates: "{{ tls_dir }}/api.crt"
+
+    - name: Lire le certificat public
+      ansible.builtin.slurp:
+        src: "{{ tls_dir }}/api.crt"
+      register: cs_ca
+
+    - name: "UFW : API CrowdSec, seulement depuis le cluster"
+      community.general.ufw:
+        rule: allow
+        port: "8080"
+        proto: tcp
+        src: "{{ hostvars[item].ansible_host }}"
+      loop: "{{ groups['cluster'] }}"
+
+    - name: Machines déjà enregistrées
+      ansible.builtin.command: cscli machines list -o json
+      register: cs_machines
+      changed_when: false
+
+    - name: Enregistrer chaque machine
+      ansible.builtin.command:
+        argv:
+          - cscli
+          - machines
+          - add
+          - "{{ item }}"
+          - --password
+          - "{{ lookup('ansible.builtin.password', secrets + '/' + item + '.machine length=40 chars=ascii_letters,digits') }}"
+          - -f
+          - /dev/null
+          - --force
+      loop: "{{ everyone }}"
+      when: item not in (cs_machines.stdout | from_json | default([], true) | map(attribute='machineId') | list)
+      changed_when: true
+      no_log: true
+
+    - name: Pare-feu déjà enregistrés
+      ansible.builtin.command: cscli bouncers list -o json
+      register: cs_bouncers
+      changed_when: false
+
+    - name: Enregistrer le pare-feu de chaque machine
+      ansible.builtin.command:
+        argv:
+          - cscli
+          - bouncers
+          - add
+          - "{{ item }}"
+          - --key
+          - "{{ lookup('ansible.builtin.password', secrets + '/' + item + '.bouncer length=40 chars=ascii_letters,digits') }}"
+      loop: "{{ everyone }}"
+      when: item not in (cs_bouncers.stdout | from_json | default([], true) | map(attribute='name') | list)
+      changed_when: true
+      no_log: true
+
+- name: Configurer la détection et le blocage sur chaque machine
+  hosts: monitoring:cluster
+  become: true
+  # monitoring-1 d'abord (l'API centrale), puis toutes les autres.
+  serial: [1, "100%"]
+  vars:
+    secrets: "{{ lookup('ansible.builtin.env', 'HOME') }}/.crowdsec"
+    lapi: "{{ groups['monitoring'][0] }}"
+    lapi_url: "https://{{ hostvars[lapi].ansible_host }}:8080/"
+    admin_ip: 192.168.56.1
+    vip: 192.168.56.210
+  tasks:
+    - name: Certificat public de l'API centrale
+      ansible.builtin.copy:
+        content: "{{ hostvars[lapi].cs_ca.content | b64decode }}"
+        dest: /etc/crowdsec/lapi.crt
+        mode: "0644"
+      notify: Redémarrer CrowdSec
+
+    - name: Règles de détection SSH et Linux
+      ansible.builtin.command:
+        cmd: cscli collections install crowdsecurity/linux
+        creates: /etc/crowdsec/collections/linux.yaml
+      notify: Redémarrer CrowdSec
+
+    - name: Règles de détection Nginx
+      when: inventory_hostname in groups['cluster']
+      ansible.builtin.command:
+        cmd: cscli collections install crowdsecurity/nginx
+        creates: /etc/crowdsec/collections/nginx.yaml
+      notify: Redémarrer CrowdSec
+
+    # Par défaut, CrowdSec ignore toutes les IP privées : dans un lab en
+    # 192.168.x.x, il ne bannirait jamais personne.
+    - name: Retirer la liste blanche des IP privées
+      ansible.builtin.command:
+        cmd: cscli parsers remove crowdsecurity/whitelists
+        removes: /etc/crowdsec/parsers/s02-enrich/whitelists.yaml
+      notify: Redémarrer CrowdSec
+
+    - name: Ne jamais bannir l'administrateur ni nos propres serveurs
+      ansible.builtin.template:
+        src: templates/crowdsec/whitelist.yaml.j2
+        dest: /etc/crowdsec/parsers/s02-enrich/lab-whitelist.yaml
+        mode: "0644"
+      notify: Redémarrer CrowdSec
+
+    - name: Dossier des sources de logs (volontairement vide)
+      ansible.builtin.file:
+        path: /etc/crowdsec/acquis-lab.d
+        state: directory
+        mode: "0755"
+
+    - name: Logs à analyser
+      ansible.builtin.template:
+        src: templates/crowdsec/acquis.yaml.j2
+        dest: /etc/crowdsec/acquis-lab.yaml
+        mode: "0644"
+      notify: Redémarrer CrowdSec
+
+    - name: Configuration de CrowdSec
+      ansible.builtin.template:
+        src: templates/crowdsec/config.yaml.local.j2
+        dest: /etc/crowdsec/config.yaml.local
+        mode: "0600"
+      notify: Redémarrer CrowdSec
+
+    - name: Identifiants vers l'API centrale
+      ansible.builtin.copy:
+        dest: /etc/crowdsec/local_api_credentials.yaml
+        mode: "0600"
+        content: |
+          url: {{ lapi_url }}
+          login: {{ inventory_hostname }}
+          password: {{ lookup('ansible.builtin.password', secrets + '/' + inventory_hostname + '.machine length=40 chars=ascii_letters,digits') }}
+          ca_cert_path: /etc/crowdsec/lapi.crt
+      no_log: true
+      diff: false
+      notify: Redémarrer CrowdSec
+
+    - name: CrowdSec démarré et activé
+      ansible.builtin.systemd_service:
+        name: crowdsec
+        state: started
+        enabled: true
+
+    - name: Appliquer la configuration de CrowdSec
+      ansible.builtin.meta: flush_handlers
+
+    - name: Vérifier la connexion à l'API centrale
+      ansible.builtin.command: cscli lapi status
+      register: lapi_status
+      until: lapi_status.rc == 0
+      retries: 10
+      delay: 3
+      changed_when: false
+
+    - name: Autorité de certification de l'API, pour le pare-feu
+      ansible.builtin.copy:
+        content: "{{ hostvars[lapi].cs_ca.content | b64decode }}"
+        dest: /usr/local/share/ca-certificates/crowdsec-lapi.crt
+        mode: "0644"
+      register: lapi_ca_file
+      notify: Redémarrer le pare-feu CrowdSec
+
+    - name: Recharger les certificats du système # noqa: no-handler
+      ansible.builtin.command: update-ca-certificates
+      when: lapi_ca_file is changed
+      changed_when: true
+
+    # Réglé AVANT l'installation : le paquet démarre le service aussitôt.
+    - name: Dossier de configuration du pare-feu
+      ansible.builtin.file:
+        path: /etc/crowdsec/bouncers
+        state: directory
+        mode: "0755"
+
+    - name: Configuration du pare-feu
+      ansible.builtin.copy:
+        dest: /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local
+        mode: "0600"
+        content: |
+          api_url: {{ lapi_url }}
+          api_key: {{ lookup('ansible.builtin.password', secrets + '/' + inventory_hostname + '.bouncer length=40 chars=ascii_letters,digits') }}
+      no_log: true
+      diff: false
+      notify: Redémarrer le pare-feu CrowdSec
+
+    - name: Installer le pare-feu CrowdSec
+      ansible.builtin.apt:
+        name: crowdsec-firewall-bouncer-iptables
+        state: present
+
+    - name: Appliquer la configuration du pare-feu
+      ansible.builtin.meta: flush_handlers
+
+    - name: Pare-feu CrowdSec démarré et activé
+      ansible.builtin.systemd_service:
+        name: crowdsec-firewall-bouncer
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Redémarrer CrowdSec
+      ansible.builtin.systemd_service:
+        name: crowdsec
+        state: restarted
+    - name: Redémarrer le pare-feu CrowdSec
+      ansible.builtin.systemd_service:
+        name: crowdsec-firewall-bouncer
+        state: restarted
+
+- name: Bilan CrowdSec
+  hosts: monitoring
+  become: true
+  tasks:
+    - name: Lire les pare-feu connectés
+      ansible.builtin.command: cscli bouncers list -o json
+      register: cs_final
+      until: >-
+        cs_final.stdout | from_json | selectattr('last_pull', 'defined') | selectattr('last_pull')
+        | list | length >= (groups['cluster'] + groups['monitoring']) | length
+      retries: 15
+      delay: 4
+      changed_when: false
+
+    - name: Résultat
+      ansible.builtin.debug:
+        msg: "Pare-feu CrowdSec connectés : {{ cs_final.stdout | from_json | map(attribute='name') | sort | join(', ') }}"

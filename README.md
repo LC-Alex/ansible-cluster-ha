@@ -23,6 +23,10 @@ Pacemaker/Corosync (VIP 192.168.56.210), supervisés par Zabbix 7.0.
 | `zabbix-hosts.yml` | Hôtes, scénarios web et triggers via l'API Zabbix (idempotent) |
 | `grafana.yml` | Grafana en HTTPS, tableau de bord et alertes Discord sur les données Zabbix |
 | `logs.yml` | Logs centralisés : Loki sur monitoring-1, agent Alloy sur les 7 machines |
+| `bonus.yml` | Lance d'un coup CrowdSec, les sauvegardes, les logs et l'audit Lynis |
+| `crowdsec.yml` | Une IP qui attaque une machine est bannie sur toutes |
+| `backup.yml` | Sauvegardes Restic chiffrées et quotidiennes, avec test de restauration |
+| `lynis.yml` | Audit de sécurité avec score sur 100 |
 | `add-server.yml` | Intégration complète d'un nouveau serveur |
 | `update.yml` | Mises à jour une machine à la fois |
 
@@ -48,5 +52,5 @@ Une branche par modification, une Pull Request, et la CI doit être verte avant 
 
 ## Secrets
 Aucun secret dans le dépôt. Ils sont lus sur le poste d'administration (`chmod 600`) :
-`~/.zbx_token`, `~/.discord_webhook`, `~/.grafana_zbx_token` et `~/.grafana_admin` (les deux derniers sont générés).
+`~/.zbx_token`, `~/.discord_webhook`, `~/.grafana_zbx_token`, `~/.grafana_admin`, `~/.crowdsec/` et `~/.restic_password` (les quatre derniers sont générés).
 Grafana lit Zabbix avec un compte dédié en **lecture seule**.
