@@ -1,0 +1,11 @@
+{
+  "dialect": "sqlite",
+  "sqlite": { "host": "/var/lib/semaphore/semaphore.sqlite" },
+  "interface": "127.0.0.1",
+  "port": ":3000",
+  "web_host": "https://{{ ansible_host }}:8443",
+  "tmp_path": "/var/lib/semaphore/tmp",
+  "cookie_hash": "{{ lookup('ansible.builtin.password', secrets + '/semaphore_hash' + gen) | b64encode }}",
+  "cookie_encryption": "{{ lookup('ansible.builtin.password', secrets + '/semaphore_cookie' + gen) | b64encode }}",
+  "access_key_encryption": "{{ lookup('ansible.builtin.password', secrets + '/semaphore_access_key' + gen) | b64encode }}"
+}

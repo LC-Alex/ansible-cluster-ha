@@ -1,0 +1,195 @@
+---
+# Semaphore : interface web pour les playbooks du dépôt GitHub.
+# Lancement : ansible-playbook semaphore.yml -K   (ou via outils.yml)
+- name: Installer Semaphore
+  hosts: outils
+  become: true
+  vars:
+    semaphore_version: 2.20.25
+    semaphore_sha256: d33655b4a3dcea85263546eb517379850a20f03eef8838e876c70ea65f78f490
+    secrets: "{{ lookup('ansible.builtin.env', 'HOME') }}/.outils"
+    gen: " length=32 chars=ascii_letters,digits"
+  tasks:
+    - name: Télécharger le paquet officiel (empreinte vérifiée)
+      ansible.builtin.get_url:
+        url: "https://github.com/semaphoreui/semaphore/releases/download/v{{ semaphore_version }}/semaphore_{{ semaphore_version }}_linux_amd64.deb"
+        dest: "/var/cache/semaphore_{{ semaphore_version }}.deb"
+        checksum: "sha256:{{ semaphore_sha256 }}"
+        mode: "0644"
+
+    - name: Installer Semaphore et Ansible
+      ansible.builtin.apt:
+        deb: "/var/cache/semaphore_{{ semaphore_version }}.deb"
+
+    - name: Compte de service sans connexion
+      ansible.builtin.user:
+        name: semaphore
+        system: true
+        shell: /usr/sbin/nologin
+        home: /var/lib/semaphore
+
+    - name: Dossiers
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: semaphore
+        group: semaphore
+        mode: "0750"
+      loop: [/etc/semaphore, /var/lib/semaphore, /var/lib/semaphore/tmp]
+
+    - name: Configuration
+      ansible.builtin.template:
+        src: templates/outils/semaphore.json.j2
+        dest: /etc/semaphore/config.json
+        owner: semaphore
+        group: semaphore
+        mode: "0600"
+      no_log: true
+      diff: false
+      notify: Redémarrer Semaphore
+
+    - name: Service systemd
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/semaphore.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Semaphore UI
+          Wants=network-online.target
+          After=network-online.target
+          [Service]
+          User=semaphore
+          Group=semaphore
+          WorkingDirectory=/var/lib/semaphore
+          Environment=HOME=/var/lib/semaphore
+          ExecStart=/usr/bin/semaphore server --config /etc/semaphore/config.json
+          Restart=on-failure
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ReadWritePaths=/var/lib/semaphore
+          PrivateTmp=true
+          [Install]
+          WantedBy=multi-user.target
+      notify: Redémarrer Semaphore
+
+    - name: Semaphore démarré et activé
+      ansible.builtin.systemd_service:
+        name: semaphore
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Appliquer la configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Attendre que Semaphore réponde
+      ansible.builtin.uri:
+        url: http://127.0.0.1:3000/api/ping
+      register: ping
+      until: ping.status == 200
+      retries: 20
+      delay: 3
+
+    - name: Comptes existants
+      ansible.builtin.command: runuser -u semaphore -- semaphore user list --config /etc/semaphore/config.json
+      register: users
+      changed_when: false
+
+    - name: Créer le compte administrateur
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - semaphore
+          - --
+          - semaphore
+          - user
+          - add
+          - --admin
+          - --login
+          - admin
+          - --name
+          - Administrateur
+          - --email
+          - admin@outils.lab
+          - --password
+          - "{{ lookup('ansible.builtin.password', secrets + '/semaphore_admin' + gen) }}"
+          - --config
+          - /etc/semaphore/config.json
+      when: "'admin' not in users.stdout_lines | map('trim')"
+      changed_when: true
+      no_log: true
+
+    - name: Clé SSH réservée à Semaphore
+      ansible.builtin.command:
+        cmd: ssh-keygen -q -t ed25519 -N '' -C semaphore -f /etc/semaphore/id_ed25519
+        creates: /etc/semaphore/id_ed25519
+
+    - name: Lire la clé publique
+      ansible.builtin.slurp:
+        src: /etc/semaphore/id_ed25519.pub
+      register: semaphore_key
+
+  handlers:
+    - name: Redémarrer Semaphore
+      ansible.builtin.systemd_service:
+        name: semaphore
+        state: restarted
+        daemon_reload: true
+
+- name: Autoriser Semaphore sur les machines gérées
+  hosts: cluster:monitoring
+  become: true
+  tasks:
+    # La clé n'est acceptée que depuis l'adresse de outils-1.
+    - name: Clé de Semaphore
+      ansible.builtin.lineinfile:
+        path: /home/alex/.ssh/authorized_keys
+        regexp: ' semaphore$'
+        line: >-
+          from="{{ hostvars[groups['outils'][0]].ansible_host }}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding
+          {{ hostvars[groups['outils'][0]].semaphore_key.content | b64decode | trim }}
+
+- name: Préparer le projet dans Semaphore
+  hosts: outils
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: sudo_password
+      prompt: "Mot de passe sudo des VM (stocké chiffré dans Semaphore, Entrée pour ne pas le changer)"
+      private: true
+  vars:
+    api: http://127.0.0.1:3000/api
+    secrets: "{{ lookup('ansible.builtin.env', 'HOME') }}/.outils"
+    repo_url: https://github.com/LC-Alex/ansible-cluster-ha.git
+    # Seulement les playbooks qui n'ont pas besoin des secrets du poste
+    # d'administration (~/.zbx_token, ~/.crowdsec, ~/.restic_password...).
+    modeles:
+      - { name: "Audit Lynis", playbook: lynis.yml }
+      - { name: "Mises à jour des serveurs web", playbook: update.yml }
+      - { name: "Déployer les serveurs web", playbook: web.yml }
+      - { name: "Pare-feu et durcissement", playbook: security.yml }
+      - { name: "Configuration des load balancers", playbook: deploy-nginx.yml }
+  tasks:
+    - name: Connexion à l'API
+      ansible.builtin.uri:
+        url: "{{ api }}/auth/login"
+        method: POST
+        body_format: json
+        body:
+          auth: admin
+          password: "{{ lookup('ansible.builtin.file', secrets + '/semaphore_admin') | trim }}"
+        status_code: 204
+      register: login
+      no_log: true
+
+    - name: Projets existants
+      ansible.builtin.uri:
+        url: "{{ api }}/projects"
+        headers: { Cookie: "{{ login.cookies_string }}" }
+      register: projects
+      no_log: true
+
+    - name: Créer le projet
+      when: projects.json | default([], true) | selectattr('name', 'equalto', 'Cluster web') | length == 0
+      ansible.builtin.include_tasks: tasks/semaphore-projet.yml
