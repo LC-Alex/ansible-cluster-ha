@@ -65,7 +65,7 @@ groups:
                 type: loki
                 uid: loki
               queryType: instant
-              expr: 'sum by (host) (count_over_time({job="system"} |= "sauvegarde.service: Failed with result" [10m]))'
+              expr: 'sum by (host) (count_over_time({job="system",unit="init.scope"} |= "sauvegarde.service: Failed with result" [10m]))'
           - refId: C
             datasourceUid: __expr__
             model:

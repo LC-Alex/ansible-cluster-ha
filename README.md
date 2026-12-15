@@ -27,6 +27,8 @@ Pacemaker/Corosync (VIP 192.168.56.210), supervisés par Zabbix 7.0.
 | `crowdsec.yml` | Une IP qui attaque une machine est bannie sur toutes |
 | `backup.yml` | Sauvegardes Restic chiffrées et quotidiennes, avec test de restauration |
 | `lynis.yml` | Audit de sécurité avec score sur 100 |
+| `outils.yml` | Authentik (compte unique, branché sur Grafana) et Semaphore (playbooks depuis une page web) |
+| `scripts/creer-outils.sh` | Crée la VM `outils-1` dans VMware sans installateur |
 | `add-server.yml` | Intégration complète d'un nouveau serveur |
 | `update.yml` | Mises à jour une machine à la fois |
 

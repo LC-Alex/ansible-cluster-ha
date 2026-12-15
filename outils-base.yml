@@ -1,0 +1,51 @@
+---
+# Aligne outils-1 sur les autres VM juste après sa création.
+# Lancement : ansible-playbook outils-base.yml -K
+- name: Lire le mot de passe chiffré du compte alex sur web-1
+  hosts: web-1
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Empreinte du mot de passe (jamais affichée)
+      ansible.builtin.command: getent shadow alex
+      register: shadow
+      changed_when: false
+      no_log: true
+
+- name: Préparer outils-1
+  hosts: outils
+  become: true
+  vars:
+    lan: 192.168.56.0/24
+  tasks:
+    - name: Même mot de passe que sur les autres VM
+      ansible.builtin.user:
+        name: alex
+        password: "{{ hostvars['web-1'].shadow.stdout.split(':')[1] }}"
+        password_lock: false
+      no_log: true
+
+    - name: Paquets de base
+      ansible.builtin.apt:
+        name: [ufw, fail2ban, open-vm-tools]
+        state: present
+        update_cache: true
+
+    - name: "UFW : SSH depuis le réseau du lab uniquement"
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        src: "{{ lan }}"
+
+    - name: "UFW : tout refuser par défaut en entrée, puis activer"
+      community.general.ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    # En dernier : avant cela, sudo fonctionne sans mot de passe.
+    - name: Retirer le sudo sans mot de passe provisoire
+      ansible.builtin.file:
+        path: /etc/sudoers.d/90-cloud-init-users
+        state: absent

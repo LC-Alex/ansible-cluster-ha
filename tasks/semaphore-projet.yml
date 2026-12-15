@@ -1,0 +1,123 @@
+---
+# Crée le projet Semaphore : clés, dépôt, inventaire et modèles de tâches.
+# En cas d'échec, le projet incomplet est supprimé pour pouvoir relancer.
+- name: Vérifier que le mot de passe sudo est fourni
+  ansible.builtin.assert:
+    that: sudo_password | length > 0
+    fail_msg: "Le mot de passe sudo est nécessaire pour créer le projet."
+    quiet: true
+
+- name: Lire la clé privée de Semaphore
+  ansible.builtin.slurp:
+    src: /etc/semaphore/id_ed25519
+  register: cle_privee
+  no_log: true
+
+- name: Créer le projet
+  ansible.builtin.uri:
+    url: "{{ api }}/projects"
+    method: POST
+    headers: { Cookie: "{{ login.cookies_string }}" }
+    body_format: json
+    body: { name: "Cluster web" }
+    status_code: 201
+  register: projet
+  changed_when: true
+  no_log: true
+
+- name: Remplir le projet
+  no_log: true
+  vars:
+    pid: "{{ projet.json.id }}"
+    base: "{{ api }}/project/{{ projet.json.id }}"
+  module_defaults:
+    ansible.builtin.uri:
+      headers: { Cookie: "{{ login.cookies_string }}" }
+      body_format: json
+      status_code: [200, 201, 204]
+  block:
+    - name: Clé SSH (stockée chiffrée)
+      ansible.builtin.uri:
+        url: "{{ base }}/keys"
+        method: POST
+        body: >-
+          {{ {'name': 'Clé SSH', 'type': 'ssh', 'project_id': pid | int,
+              'ssh': {'login': 'alex', 'passphrase': '', 'private_key': cle_privee.content | b64decode}} }}
+      changed_when: true
+
+    - name: Mot de passe sudo (stocké chiffré)
+      ansible.builtin.uri:
+        url: "{{ base }}/keys"
+        method: POST
+        body: >-
+          {{ {'name': 'Sudo', 'type': 'login_password', 'project_id': pid | int,
+              'login_password': {'login': '', 'password': sudo_password}} }}
+      changed_when: true
+
+    - name: Relire les clés
+      ansible.builtin.uri:
+        url: "{{ base }}/keys?sort=name&order=asc"
+      register: cles
+
+    - name: Retenir les identifiants des clés
+      ansible.builtin.set_fact:
+        cle: "{{ dict(cles.json | map(attribute='name') | zip(cles.json | map(attribute='id'))) }}"
+
+    - name: Dépôt GitHub
+      ansible.builtin.uri:
+        url: "{{ base }}/repositories"
+        method: POST
+        body: >-
+          {{ {'name': 'ansible-cluster-ha', 'project_id': pid | int, 'git_url': repo_url,
+              'git_branch': 'main', 'ssh_key_id': cle['None'] | int} }}
+      changed_when: true
+
+    - name: Relire le dépôt
+      ansible.builtin.uri:
+        url: "{{ base }}/repositories?sort=name&order=asc"
+      register: depot
+
+    - name: Inventaire (lu dans le dépôt)
+      ansible.builtin.uri:
+        url: "{{ base }}/inventory"
+        method: POST
+        body: >-
+          {{ {'name': 'inventory.ini', 'project_id': pid | int, 'type': 'file', 'inventory': 'inventory.ini',
+              'repository_id': depot.json[0].id | int, 'ssh_key_id': cle['Clé SSH'] | int,
+              'become_key_id': cle['Sudo'] | int} }}
+      register: inventaire
+      changed_when: true
+
+    - name: Environnement vide
+      ansible.builtin.uri:
+        url: "{{ base }}/environment"
+        method: POST
+        body: "{{ {'name': 'Vide', 'project_id': pid | int, 'json': '{}', 'env': '{}'} }}"
+      changed_when: true
+
+    - name: Relire l'environnement
+      ansible.builtin.uri:
+        url: "{{ base }}/environment?sort=name&order=asc"
+      register: environnement
+
+    - name: Modèles de tâches
+      ansible.builtin.uri:
+        url: "{{ base }}/templates"
+        method: POST
+        body: >-
+          {{ {'project_id': pid | int, 'name': item.name, 'playbook': item.playbook, 'app': 'ansible', 'type': '',
+              'inventory_id': inventaire.json.id | int, 'repository_id': depot.json[0].id | int,
+              'environment_id': environnement.json[0].id | int, 'allow_override_args_in_task': true} }}
+      loop: "{{ modeles }}"
+      changed_when: true
+  rescue:
+    - name: Supprimer le projet incomplet
+      ansible.builtin.uri:
+        url: "{{ base }}"
+        method: DELETE
+      changed_when: true
+
+    - name: Signaler l'échec
+      ansible.builtin.fail:
+        msg: "Étape en échec : {{ ansible_failed_task.name }} (HTTP {{ ansible_failed_result.status | default('?') }})"
+      no_log: false

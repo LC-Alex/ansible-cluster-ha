@@ -7,6 +7,6 @@ whitelist:
     - "127.0.0.1"
     - "{{ admin_ip }}"
     - "{{ vip }}"
-{% for h in groups['cluster'] + groups['monitoring'] %}
+{% for h in groups['cluster'] + groups['monitoring'] + groups['outils'] | default([]) %}
     - "{{ hostvars[h].ansible_host }}"
 {% endfor %}
