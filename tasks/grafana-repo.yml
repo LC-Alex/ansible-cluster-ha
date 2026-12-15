@@ -1,0 +1,13 @@
+---
+# Dépôt officiel Grafana Labs (Grafana, Loki, Alloy).
+- name: Clé de signature du dépôt Grafana
+  ansible.builtin.get_url:
+    url: https://apt.grafana.com/gpg-full.key
+    dest: /etc/apt/keyrings/grafana.asc
+    mode: "0644"
+
+- name: Dépôt officiel Grafana
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main"
+    filename: grafana
+    state: present

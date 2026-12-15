@@ -135,17 +135,8 @@
         state: present
         update_cache: true
 
-    - name: Clé de signature du dépôt Grafana
-      ansible.builtin.get_url:
-        url: https://apt.grafana.com/gpg-full.key
-        dest: /etc/apt/keyrings/grafana.asc
-        mode: "0644"
-
-    - name: Dépôt officiel Grafana
-      ansible.builtin.apt_repository:
-        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main"
-        filename: grafana
-        state: present
+    - name: Ajouter le dépôt Grafana
+      ansible.builtin.import_tasks: tasks/grafana-repo.yml
 
     - name: Installer Grafana OSS
       ansible.builtin.apt:

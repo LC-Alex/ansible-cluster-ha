@@ -1,0 +1,203 @@
+---
+# Logs centralisés : Loki (stockage) sur monitoring-1, Alloy (agent) partout.
+# À lancer après grafana.yml : ansible-playbook logs.yml -K
+#
+# Loki n'a pas d'authentification intégrée. On le protège par :
+#   - UFW : seules les machines du cluster peuvent joindre le port 3100
+#   - TLS : les logs ne circulent pas en clair
+
+- name: Installer Loki sur le serveur de supervision
+  hosts: monitoring
+  become: true
+  vars:
+    loki_version: 3.7.11
+    loki_ssl: /etc/loki/ssl
+  tasks:
+    - name: Vérifier que Grafana est installé
+      ansible.builtin.stat:
+        path: /etc/grafana/provisioning
+      register: grafana_dir
+      failed_when: not grafana_dir.stat.exists
+
+    - name: Ajouter le dépôt Grafana
+      ansible.builtin.import_tasks: tasks/grafana-repo.yml
+
+    - name: Installer Loki
+      ansible.builtin.apt:
+        name: "loki={{ loki_version }}*"
+        state: present
+        update_cache: true
+
+    - name: Dossiers de Loki
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: loki
+        mode: "0755"
+      loop: ["{{ loki_ssl }}", /var/lib/loki]
+
+    - name: Certificat autosigné de Loki
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -nodes -newkey rsa:2048 -days 825
+          -keyout {{ loki_ssl }}/loki.key -out {{ loki_ssl }}/loki.crt
+          -subj "/CN=loki" -addext "subjectAltName=IP:{{ ansible_host }}"
+        creates: "{{ loki_ssl }}/loki.crt"
+      notify: Redémarrer Loki
+
+    - name: La clé n'est lisible que par Loki
+      ansible.builtin.file:
+        path: "{{ loki_ssl }}/{{ item.name }}"
+        owner: loki
+        mode: "{{ item.mode }}"
+      loop:
+        - { name: loki.key, mode: "0400" }
+        - { name: loki.crt, mode: "0644" }
+
+    - name: Configuration de Loki
+      ansible.builtin.template:
+        src: templates/loki.yml.j2
+        dest: /etc/loki/config.yml
+        mode: "0644"
+      notify: Redémarrer Loki
+
+    - name: "UFW : réception des logs, seulement depuis le cluster"
+      community.general.ufw:
+        rule: allow
+        port: "3100"
+        proto: tcp
+        src: "{{ hostvars[item].ansible_host }}"
+      loop: "{{ groups['cluster'] }}"
+
+    - name: Loki démarré et activé
+      ansible.builtin.systemd_service:
+        name: loki
+        state: started
+        enabled: true
+
+    - name: Appliquer la configuration de Loki
+      ansible.builtin.meta: flush_handlers
+
+    - name: Attendre que Loki soit prêt
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:3100/ready"
+        ca_path: "{{ loki_ssl }}/loki.crt"
+      register: ready
+      until: ready.status == 200
+      retries: 30
+      delay: 3
+
+    - name: Lire le certificat public de Loki
+      ansible.builtin.slurp:
+        src: "{{ loki_ssl }}/loki.crt"
+      register: loki_ca
+
+  handlers:
+    - name: Redémarrer Loki
+      ansible.builtin.systemd_service:
+        name: loki
+        state: restarted
+
+- name: Installer l'agent Alloy sur toutes les machines
+  hosts: cluster:monitoring
+  become: true
+  vars:
+    alloy_version: 1.22.1
+    loki_host: "{{ groups['monitoring'][0] }}"
+  tasks:
+    - name: Ajouter le dépôt Grafana
+      ansible.builtin.import_tasks: tasks/grafana-repo.yml
+
+    - name: Installer Alloy
+      ansible.builtin.apt:
+        name: "alloy={{ alloy_version }}*"
+        state: present
+        update_cache: true
+
+    # adm et systemd-journal suffisent pour lire les logs : pas besoin de root.
+    - name: Droits de lecture des logs
+      ansible.builtin.user:
+        name: alloy
+        groups: [adm, systemd-journal]
+        append: true
+      notify: Redémarrer Alloy
+
+    - name: Certificat de Loki, pour vérifier à qui on envoie les logs
+      ansible.builtin.copy:
+        content: "{{ hostvars[loki_host].loki_ca.content | b64decode }}"
+        dest: /etc/alloy/loki.crt
+        mode: "0644"
+      notify: Redémarrer Alloy
+
+    - name: Configuration d'Alloy
+      ansible.builtin.template:
+        src: templates/config.alloy.j2
+        dest: /etc/alloy/config.alloy
+        mode: "0644"
+        validate: /usr/bin/alloy validate %s
+      notify: Redémarrer Alloy
+
+    - name: Désactiver les statistiques envoyées à Grafana Labs
+      ansible.builtin.lineinfile:
+        path: /etc/default/alloy
+        regexp: '^CUSTOM_ARGS='
+        line: 'CUSTOM_ARGS="--disable-reporting"'
+      notify: Redémarrer Alloy
+
+    - name: Alloy démarré et activé
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Redémarrer Alloy
+      ansible.builtin.systemd_service:
+        name: alloy
+        state: restarted
+
+- name: Brancher Grafana sur Loki
+  hosts: monitoring
+  become: true
+  tasks:
+    - name: Source de données, tableau de bord et alertes
+      ansible.builtin.copy:
+        src: "files/loki/{{ item }}/"
+        dest: "/etc/grafana/provisioning/{{ item }}/"
+        owner: root
+        group: grafana
+        mode: "0640"
+      loop: [datasources, dashboards, alerting]
+      notify: Redémarrer Grafana
+
+    - name: Appliquer la configuration de Grafana
+      ansible.builtin.meta: flush_handlers
+
+    - name: Attendre que Grafana réponde
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:3000/api/health"
+        ca_path: /etc/grafana/ssl/grafana.crt
+      register: health
+      until: health.status == 200
+      retries: 30
+      delay: 3
+
+    # Une machine absente de cette liste n'envoie pas ses logs.
+    - name: Lister les machines qui envoient des logs
+      ansible.builtin.uri:
+        url: "https://{{ ansible_host }}:3100/loki/api/v1/label/host/values"
+        ca_path: /etc/loki/ssl/loki.crt
+      register: hosts_seen
+      until: (groups['cluster'] + groups['monitoring']) | difference(hosts_seen.json.data | default([])) | length == 0
+      retries: 20
+      delay: 5
+
+    - name: Résultat
+      ansible.builtin.debug:
+        msg: "Loki reçoit les logs de : {{ hosts_seen.json.data | sort | join(', ') }}"
+
+  handlers:
+    - name: Redémarrer Grafana
+      ansible.builtin.systemd_service:
+        name: grafana-server
+        state: restarted

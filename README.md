@@ -22,6 +22,7 @@ Pacemaker/Corosync (VIP 192.168.56.210), supervisés par Zabbix 7.0.
 | `zabbix-server.yml` / `zabbix-agents.yml` | Serveur et agents Zabbix |
 | `zabbix-hosts.yml` | Hôtes, scénarios web et triggers via l'API Zabbix (idempotent) |
 | `grafana.yml` | Grafana en HTTPS, tableau de bord et alertes Discord sur les données Zabbix |
+| `logs.yml` | Logs centralisés : Loki sur monitoring-1, agent Alloy sur les 7 machines |
 | `add-server.yml` | Intégration complète d'un nouveau serveur |
 | `update.yml` | Mises à jour une machine à la fois |
 
