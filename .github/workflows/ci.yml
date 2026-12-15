@@ -1,0 +1,33 @@
+---
+name: CI Ansible
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+# Moindre privilège : la CI lit le code, elle ne peut rien écrire.
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Outils
+        run: pip install ansible-core==2.22.1 ansible-lint==26.11.1
+      - name: Collections
+        run: ansible-galaxy collection install -r requirements.yml
+      - name: Syntaxe des playbooks
+        run: |
+          for f in *.yml; do
+            [ "$f" = requirements.yml ] && continue
+            ansible-playbook --syntax-check "$f" || exit 1
+          done
+      - name: ansible-lint
+        run: ansible-lint --offline

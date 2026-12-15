@@ -1,0 +1,28 @@
+---
+# Mise à jour des serveurs web, un par un (serial: 1)
+# pour ne jamais couper les deux serveurs en même temps.
+# Lancement : ansible-playbook update.yml -K
+- name: Mettre à jour les serveurs web
+  hosts: webservers
+  become: true
+  serial: 1
+
+  tasks:
+    - name: Actualiser la liste des paquets
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Installer les mises à jour disponibles
+      ansible.builtin.apt:
+        upgrade: safe
+
+    - name: Vérifier si un redémarrage est nécessaire
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_flag
+
+    - name: Signaler le redémarrage nécessaire
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }} doit être redémarré (noyau mis à jour)."
+      when: reboot_flag.stat.exists

@@ -1,0 +1,13 @@
+# Secrets
+.zbx_token
+.env
+*.key
+*.pem
+*.crt
+id_*
+.vault_pass
+# Fichiers locaux
+*.retry
+*.zip
+GUIDE.md
+.ansible/

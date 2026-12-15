@@ -1,0 +1,54 @@
+---
+# Génère l'upstream depuis le groupe [webservers] et le déploie sur les LB.
+# Lancement : ansible-playbook deploy-nginx.yml -K
+- name: Déployer la configuration Nginx
+  hosts: loadbalancers
+  become: true
+  serial: 1
+
+  tasks:
+    # Si "nginx -t" échoue, on remet l'ancienne config : un nœud ne garde
+    # jamais une config cassée, et le prochain lancement refera bien le reload.
+    - name: Déployer une configuration valide
+      block:
+        - name: Copier la configuration Nginx
+          ansible.builtin.template:
+            src: templates/nginx-lb.conf.j2
+            dest: /etc/nginx/sites-available/default
+            owner: root
+            group: root
+            mode: "0644"
+            backup: true
+          register: nginx_conf
+
+        - name: Vérifier la configuration Nginx
+          ansible.builtin.command: nginx -t
+          changed_when: false
+      rescue:
+        - name: Restaurer l'ancienne configuration
+          ansible.builtin.copy:
+            src: "{{ nginx_conf.backup_file }}"
+            dest: /etc/nginx/sites-available/default
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0644"
+          when: nginx_conf.backup_file is defined
+
+        - name: Arrêter le déploiement
+          ansible.builtin.fail:
+            msg: "Config Nginx refusée, ancienne config restaurée. As-tu lancé security.yml (certificat TLS) avant ?"
+
+    # Nginx est géré par Pacemaker : on ne le démarre/arrête pas ici.
+    # On recharge seulement là où il tourne déjà (nœud actif),
+    # pour appliquer la nouvelle config sans coupure.
+    - name: Lire l'état des services
+      ansible.builtin.service_facts:
+
+    - name: Recharger Nginx sur le nœud actif
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: reloaded
+      when:
+        - nginx_conf is changed
+        - ansible_facts.services['nginx.service'].state | default('') == 'running'

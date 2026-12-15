@@ -1,0 +1,105 @@
+---
+# Installe Zabbix 7.0 LTS + MariaDB + Apache sur monitoring-1 (192.168.56.204)
+# et prépare la base de données. Il reste ensuite l'assistant web.
+# Lancement : ansible-playbook zabbix-server.yml -K
+- name: Installer le serveur de supervision Zabbix
+  hosts: monitoring
+  become: true
+
+  vars:
+    zabbix_release_deb: "https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/zabbix-release_latest_7.0+ubuntu24.04_all.deb"
+
+  # Le mot de passe de la base n'est écrit dans aucun fichier :
+  # il est demandé au lancement.
+  vars_prompt:
+    - name: zabbix_db_password
+      prompt: "Mot de passe de l'utilisateur MariaDB 'zabbix'"
+      private: true
+      confirm: true
+
+  tasks:
+    - name: Ajouter le dépôt officiel Zabbix 7.0 (amd64)
+      ansible.builtin.apt:
+        deb: "{{ zabbix_release_deb }}"
+
+    - name: Installer MariaDB, Zabbix Server, l'interface web et l'agent
+      ansible.builtin.apt:
+        name:
+          - mariadb-server
+          - python3-pymysql
+          - zabbix-server-mysql
+          - zabbix-frontend-php
+          - zabbix-apache-conf
+          - zabbix-sql-scripts
+          - zabbix-agent
+        state: present
+        update_cache: true
+
+    - name: Démarrer MariaDB
+      ansible.builtin.systemd:
+        name: mariadb
+        state: started
+        enabled: true
+
+    - name: Créer la base de données zabbix
+      community.mysql.mysql_db:
+        name: zabbix
+        encoding: utf8mb4
+        collation: utf8mb4_bin
+        login_unix_socket: /run/mysqld/mysqld.sock
+
+    - name: Créer l'utilisateur zabbix
+      community.mysql.mysql_user:
+        name: zabbix
+        host: localhost
+        password: "{{ zabbix_db_password }}"
+        priv: "zabbix.*:ALL"
+        login_unix_socket: /run/mysqld/mysqld.sock
+      no_log: true
+
+    - name: Compter les tables déjà présentes dans la base zabbix
+      ansible.builtin.command: >
+        mariadb -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='zabbix'"
+      register: zbx_tables
+      changed_when: false
+
+    - name: Importer le schéma Zabbix (uniquement si la base est vide)
+      when: zbx_tables.stdout | int == 0
+      block:
+        - name: Autoriser temporairement la création des fonctions
+          ansible.builtin.command: mariadb -e "SET GLOBAL log_bin_trust_function_creators = 1;"
+          changed_when: true
+
+        - name: Importer server.sql.gz (1 à 3 minutes)
+          ansible.builtin.shell: set -o pipefail && zcat /usr/share/zabbix-sql-scripts/mysql/server.sql.gz | mariadb --default-character-set=utf8mb4 zabbix
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Remettre l'option de sécurité à 0
+          ansible.builtin.command: mariadb -e "SET GLOBAL log_bin_trust_function_creators = 0;"
+          changed_when: true
+
+    - name: Renseigner le mot de passe de la base dans zabbix_server.conf
+      ansible.builtin.lineinfile:
+        path: /etc/zabbix/zabbix_server.conf
+        regexp: '^#?\s*DBPassword='
+        line: "DBPassword={{ zabbix_db_password }}"
+      no_log: true
+      notify: Redémarrer zabbix-server
+
+    - name: Démarrer Zabbix Server, l'agent et Apache
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+      loop:
+        - zabbix-server
+        - zabbix-agent
+        - apache2
+
+  handlers:
+    - name: Redémarrer zabbix-server
+      ansible.builtin.systemd:
+        name: zabbix-server
+        state: restarted

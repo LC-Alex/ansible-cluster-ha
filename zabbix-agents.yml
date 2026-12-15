@@ -1,0 +1,44 @@
+---
+# Installe et configure l'agent Zabbix sur les 4 serveurs du cluster.
+# Lancement : ansible-playbook zabbix-agents.yml -K
+- name: Installer les agents Zabbix
+  hosts: cluster
+  become: true
+
+  vars:
+    zabbix_server_ip: 192.168.56.204
+    zabbix_release_deb: "https://repo.zabbix.com/zabbix/7.0/ubuntu/pool/main/z/zabbix-release/zabbix-release_latest_7.0+ubuntu24.04_all.deb"
+
+  tasks:
+    - name: Ajouter le dépôt officiel Zabbix 7.0 (amd64)
+      ansible.builtin.apt:
+        deb: "{{ zabbix_release_deb }}"
+
+    - name: Installer l'agent Zabbix
+      ansible.builtin.apt:
+        name: zabbix-agent
+        state: present
+        update_cache: true
+
+    - name: Autoriser monitoring-1 à interroger l'agent (Server, ServerActive, Hostname)
+      ansible.builtin.lineinfile:
+        path: /etc/zabbix/zabbix_agentd.conf
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^Server=', line: "Server={{ zabbix_server_ip }}" }
+        - { regexp: '^ServerActive=', line: "ServerActive={{ zabbix_server_ip }}" }
+        - { regexp: '^Hostname=', line: "Hostname={{ inventory_hostname }}" }
+      notify: Redémarrer zabbix-agent
+
+    - name: Activer l'agent au démarrage
+      ansible.builtin.systemd:
+        name: zabbix-agent
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Redémarrer zabbix-agent
+      ansible.builtin.systemd:
+        name: zabbix-agent
+        state: restarted

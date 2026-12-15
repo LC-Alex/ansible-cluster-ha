@@ -1,0 +1,138 @@
+---
+# Déclare les serveurs dans Zabbix via l'API (même supervision que web-1).
+# - hôte "Linux by Zabbix agent" pour chaque serveur du groupe cluster
+# - scénario web + trigger "Nginx indisponible" pour chaque serveur web
+# Lancement : ansible-playbook zabbix-hosts.yml   (jeton dans ~/.zbx_token)
+- name: Enregistrer les hôtes dans Zabbix
+  hosts: cluster
+  gather_facts: false
+  serial: 1
+
+  vars:
+    # Jeton lu dans ~/.zbx_token (chmod 600), jamais dans le dépôt.
+    zbx_token: "{{ lookup('ansible.builtin.file', lookup('env','HOME') + '/.zbx_token') | trim }}"
+    zbx_url: "http://192.168.56.204/zabbix/api_jsonrpc.php"
+    zbx_group_id: "2"          # Linux servers
+    zbx_template_id: "10001"   # Linux by Zabbix agent
+    scenario: "Surveillance Nginx {{ inventory_hostname }}"
+
+  tasks:
+    - name: Chercher l'hôte
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ zbx_url }}"
+        method: POST
+        headers: { Authorization: "Bearer {{ zbx_token }}" }
+        body_format: json
+        body: { jsonrpc: "2.0", id: 1, method: host.get,
+                params: { filter: { host: ["{{ inventory_hostname }}"] }, output: [hostid] } }
+      register: hget
+      no_log: true
+
+    - name: Vérifier la réponse de l'API (jeton valide ?)
+      ansible.builtin.fail:
+        msg: "API Zabbix : {{ hget.json.error | default(hget.status) }}"
+      when: hget.json is not defined or 'error' in hget.json
+
+    - name: Créer l'hôte s'il n'existe pas
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ zbx_url }}"
+        method: POST
+        headers: { Authorization: "Bearer {{ zbx_token }}" }
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: host.create
+          params:
+            host: "{{ inventory_hostname }}"
+            interfaces: [{ type: 1, main: 1, useip: 1, ip: "{{ ansible_host }}", dns: "", port: "10050" }]
+            groups: [{ groupid: "{{ zbx_group_id }}" }]
+            templates: [{ templateid: "{{ zbx_template_id }}" }]
+      register: hcreate
+      when: hget.json.result | length == 0
+      changed_when: true
+      failed_when: "'error' in hcreate.json"
+      no_log: true
+
+    - name: Retenir l'ID de l'hôte
+      ansible.builtin.set_fact:
+        hostid: "{{ (hget.json.result[0].hostid) if (hget.json.result | length > 0) else hcreate.json.result.hostids[0] }}"
+
+    - name: Chercher le scénario web
+      when: inventory_hostname in groups['webservers']
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: "{{ zbx_url }}"
+        method: POST
+        headers: { Authorization: "Bearer {{ zbx_token }}" }
+        body_format: json
+        body: { jsonrpc: "2.0", id: 1, method: httptest.get,
+                params: { hostids: ["{{ hostid }}"], filter: { name: ["{{ scenario }}"] } } }
+      register: tget
+      no_log: true
+
+    - name: Vérifier la réponse (scénario)
+      ansible.builtin.fail:
+        msg: "API Zabbix : {{ tget.json.error }}"
+      when:
+        - inventory_hostname in groups['webservers']
+        - "'error' in tget.json"
+
+    - name: Créer scénario web + trigger
+      when:
+        - inventory_hostname in groups['webservers']
+        - tget.json.result | length == 0
+      block:
+        - name: Scénario web (HTTP 200 toutes les minutes)
+          delegate_to: localhost
+          ansible.builtin.uri:
+            url: "{{ zbx_url }}"
+            method: POST
+            headers: { Authorization: "Bearer {{ zbx_token }}" }
+            body_format: json
+            body:
+              jsonrpc: "2.0"
+              id: 1
+              method: httptest.create
+              params:
+                name: "{{ scenario }}"
+                hostid: "{{ hostid }}"
+                delay: "1m"
+                retries: 1
+                steps: [{ name: "Vérification HTTP", url: "http://{{ ansible_host }}", status_codes: "200", "no": 1, timeout: "15s" }]
+          register: r
+          changed_when: true
+          failed_when: false
+          no_log: true
+
+        - name: Afficher l'erreur Zabbix éventuelle
+          ansible.builtin.fail:
+            msg: "{{ r.json.error }}"
+          when: "'error' in r.json"
+
+        - name: Trigger Nginx indisponible (High)
+          delegate_to: localhost
+          ansible.builtin.uri:
+            url: "{{ zbx_url }}"
+            method: POST
+            headers: { Authorization: "Bearer {{ zbx_token }}" }
+            body_format: json
+            body:
+              jsonrpc: "2.0"
+              id: 1
+              method: trigger.create
+              params:
+                description: "Service Nginx {{ inventory_hostname }} indisponible"
+                expression: "last(/{{ inventory_hostname }}/web.test.fail[{{ scenario }}])>0"
+                priority: 4
+          register: r
+          changed_when: true
+          failed_when: false
+          no_log: true
+
+        - name: Afficher l'erreur Zabbix éventuelle
+          ansible.builtin.fail:
+            msg: "{{ r.json.error }}"
+          when: "'error' in r.json"

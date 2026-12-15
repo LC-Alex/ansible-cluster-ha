@@ -1,0 +1,24 @@
+---
+# Prépare un serveur web : Nginx + page qui affiche son nom.
+# Lancement : ansible-playbook web.yml -K --limit web-3
+- name: Installer Nginx sur les serveurs web
+  hosts: webservers
+  become: true
+  tasks:
+    - name: Installer Nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+
+    - name: Page d'accueil avec le nom du serveur
+      ansible.builtin.template:
+        src: templates/index.html.j2
+        dest: /var/www/html/index.html
+        mode: "0644"
+
+    - name: Nginx démarré et activé
+      ansible.builtin.systemd:
+        name: nginx
+        state: started
+        enabled: true

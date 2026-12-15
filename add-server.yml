@@ -1,0 +1,15 @@
+---
+# Intégration automatique d'un nouveau serveur :
+#   1. ajouter la ligne dans inventory.ini
+#   2. ssh-copy-id vers le nouveau serveur
+#   3. ansible-playbook add-server.yml -K
+- name: Serveurs web
+  import_playbook: web.yml
+- name: Agents Zabbix
+  import_playbook: zabbix-agents.yml
+- name: Sécurité et certificat TLS
+  import_playbook: security.yml
+- name: Configuration des load balancers
+  import_playbook: deploy-nginx.yml
+- name: Déclaration dans Zabbix
+  import_playbook: zabbix-hosts.yml

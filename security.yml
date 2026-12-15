@@ -1,0 +1,114 @@
+---
+# Bonus sécurité : pare-feu UFW, fail2ban, durcissement SSH, HTTPS sur les LB.
+# Lancement : ansible-playbook security.yml -K
+# Ordre important : on autorise SSH AVANT d'activer le pare-feu.
+
+- name: Durcissement commun (tous les serveurs du cluster)
+  hosts: cluster
+  become: true
+  vars:
+    lan: 192.168.56.0/24
+    zabbix_server: 192.168.56.204
+    # Poste d'administration (PC Windows/WSL vu depuis VMnet1) : jamais banni.
+    admin_ip: 192.168.56.1
+  tasks:
+    - name: Paquets de sécurité
+      ansible.builtin.apt:
+        name: [ufw, fail2ban]
+        state: present
+        update_cache: true
+
+    - name: "UFW : SSH depuis le réseau du lab uniquement"
+      community.general.ufw: { rule: allow, port: "22", proto: tcp, src: "{{ lan }}" }
+
+    - name: "UFW : agent Zabbix depuis monitoring-1 uniquement"
+      community.general.ufw: { rule: allow, port: "10050", proto: tcp, src: "{{ zabbix_server }}" }
+
+    - name: "UFW : HTTP sur les serveurs web, seulement depuis les LB"
+      when: inventory_hostname in groups['webservers']
+      community.general.ufw: { rule: allow, port: "80", proto: tcp, src: "{{ hostvars[item].ansible_host }}" }
+      loop: "{{ groups['loadbalancers'] }}"
+
+    - name: "UFW : HTTP sur les serveurs web pour le scénario Zabbix"
+      when: inventory_hostname in groups['webservers']
+      community.general.ufw: { rule: allow, port: "80", proto: tcp, src: "{{ zabbix_server }}" }
+
+    - name: "UFW : HTTP/HTTPS publics sur les LB"
+      when: inventory_hostname in groups['loadbalancers']
+      community.general.ufw: { rule: allow, port: "{{ item }}", proto: tcp }
+      loop: ["80", "443"]
+
+    - name: "UFW : trafic du cluster Pacemaker/Corosync entre LB"
+      when: inventory_hostname in groups['loadbalancers']
+      community.general.ufw: { rule: allow, src: "{{ hostvars[item].ansible_host }}" }
+      loop: "{{ groups['loadbalancers'] }}"
+
+    - name: "UFW : tout refuser par défaut en entrée, puis activer"
+      community.general.ufw: { state: enabled, policy: deny, direction: incoming }
+
+    - name: "fail2ban : protéger SSH"
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/sshd.local
+        mode: "0644"
+        content: |
+          [sshd]
+          enabled = true
+          maxretry = 5
+          findtime = 10m
+          bantime = 30m
+          ignoreip = 127.0.0.1/8 {{ admin_ip }}
+      notify: Redémarrer fail2ban
+
+    - name: "SSH : clés uniquement, pas de root"
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-hardening.conf
+        mode: "0644"
+        content: |
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          MaxAuthTries 3
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Recharger SSH
+
+  handlers:
+    - name: Redémarrer fail2ban
+      ansible.builtin.systemd: { name: fail2ban, state: restarted, enabled: true }
+    - name: Recharger SSH
+      ansible.builtin.systemd: { name: ssh, state: reloaded }
+
+- name: HTTPS sur les load balancers (même certificat sur les 3, pour la VIP)
+  hosts: loadbalancers
+  become: true
+  vars:
+    vip: 192.168.56.210
+    cert_dir: /etc/nginx/ssl
+  tasks:
+    - name: Dossier des certificats
+      ansible.builtin.file: { path: "{{ cert_dir }}", state: directory, mode: "0700" }
+
+    - name: Générer le certificat une seule fois (sur le premier LB)
+      run_once: true
+      delegate_to: "{{ groups['loadbalancers'][0] }}"
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -nodes -newkey rsa:2048 -days 825
+          -keyout {{ cert_dir }}/vip.key -out {{ cert_dir }}/vip.crt
+          -subj "/CN={{ vip }}" -addext "subjectAltName=IP:{{ vip }}"
+        creates: "{{ cert_dir }}/vip.crt"
+
+    - name: Lire le certificat et la clé
+      run_once: true
+      delegate_to: "{{ groups['loadbalancers'][0] }}"
+      ansible.builtin.slurp: { src: "{{ item }}" }
+      loop: ["{{ cert_dir }}/vip.crt", "{{ cert_dir }}/vip.key"]
+      register: certs
+      no_log: true
+
+    - name: Copier le même certificat sur tous les LB
+      ansible.builtin.copy:
+        dest: "{{ item.item }}"
+        content: "{{ item.content | b64decode }}"
+        mode: "0600"
+      loop: "{{ certs.results }}"
+      no_log: true

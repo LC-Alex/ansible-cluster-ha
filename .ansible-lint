@@ -1,0 +1,8 @@
+---
+profile: production
+skip_list:
+  - name[casing]
+  - var-naming
+  # community.mysql est en cours de renommage en ansible.mysql ; l'ancien nom
+  # reste le seul présent dans l'Ansible fourni par Ubuntu 24.04.
+  - fqcn[canonical]
